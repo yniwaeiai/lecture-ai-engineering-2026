@@ -83,8 +83,8 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎
-- やったこと：演習の STEP 5 までを終え、ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した
+- どこまで進んだか：実装
+- やったこと：演習の STEP 5 までを終え、（基礎）ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した。（実装）モデルを Nova Micro に変えて前後を比べ、元に戻した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
 **動作**（STEP 5 のログ。時刻は UTC）
@@ -156,10 +156,34 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
+- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた（1 か所だけ）。基礎の月額試算では推論が費用の中心の 1 つだったので、より安いテキスト専用のモデルで、回答の質と速さがどれだけ変わるかを確かめるため。Micro の単価は入力 $0.035・出力 $0.14 / 100 万トークンで、Lite（$0.06・$0.24）の約 58%（AWS Price List API で確認）。Micro も Nova なので、`index.py` のリクエストの形式は変えなくてよい
 - plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+
+```text
+  # aws_lambda_function.chat will be updated in-place
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+Plan: 0 to add, 1 to change, 0 to destroy.
+  ~ model_id                   = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+```
+
+  変わるのは `aws_lambda_function.chat` の環境変数 `MODEL_ID` だけで、その場で更新（update in-place）。削除・置き換えはない。最後の行は出力欄の `model_id` の変化。適用は `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
+- 変更の前後の結果（同じ質問での違い）：質問「Terraform の plan と apply の違いを3行で説明して」（会話履歴なし）を、前後で 3 回ずつ送った。比べる条件をそろえるため、画面ではなく `aws lambda invoke` で Lambda を直接呼んだ。数字はログから取った
+
+| 版 | 回 | 入力 | 出力 | 実行時間 | 備考 |
+|---|---|---|---|---|---|
+| 前（Lite） | 1 | 16 | 77 | 2939.79 ms | コールドスタート（Init 328.67 ms） |
+| 前（Lite） | 2 | 16 | 80 | 765.68 ms | |
+| 前（Lite） | 3 | 16 | 89 | 889.84 ms | |
+| 後（Micro） | 1 | 16 | 87 | 2571.26 ms | コールドスタート（Init 275.95 ms）。環境変数の変更で実行環境が作り直された |
+| 後（Micro） | 2 | 16 | 113 | 664.55 ms | |
+| 後（Micro） | 3 | 16 | 97 | 635.82 ms | |
+
+  - 速さ：コールドスタートを除くと、Lite は平均 828 ms、Micro は平均 650 ms で、Micro のほうが約 2 割速かった（各 2 回だけなので目安）
+  - 長さ：出力は Micro のほうが長め（平均 99 トークン、Lite は 82）。単価が約 58% なので、1 回あたりの推論の費用は Micro が Lite の約 7 割
+  - 内容：どちらも「plan は確認・予測、apply は実行」という正しい説明だった。Lite は 3 回とも 3 文で答えた。Micro は 1 回目だけ「1. 2. 3.」の番号付きで 3 行にし、2 回目は「インフラストラク」と語の途中で切れた誤りがあった。この質問の範囲では、Micro は指示の形の守り方と日本語の正確さがやや劣る
+  - 回答はすべて `stopReason` が `end_turn`（`maxTokens` の 512 では切れていない）
+- 戻し方と、戻した結果：`terraform.tfvars` は Git に入っていないので `git restore` では戻らない。`model_id` を手で `"us.amazon.nova-lite-v1:0"` に書き直し、`terraform plan -out=day7.tfplan` で `~ "MODEL_ID" = "us.amazon.nova-micro-v1:0" -> "us.amazon.nova-lite-v1:0"`、`Plan: 0 to add, 1 to change, 0 to destroy.` を確かめてから適用した（`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`）。戻したあとに同じ質問を送り、ログの `Using model:` が `us.amazon.nova-lite-v1:0` になったこと、`aws lambda get-function-configuration` の `MODEL_ID` も Lite であることを確かめた
+  - 戻した直後に `aws logs tail` を見ると、最後の行が Micro のままに見えた。ログの反映に十数秒の遅れがあるためで、20 秒待って見直すと Lite になっていた。適用の直後にログだけで判断すると、戻っていないと誤って読むおそれがある
 
 ### 発展1 の記録
 
