@@ -83,11 +83,74 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
-- やったこと：
+- どこまで進んだか：基礎
+- やったこと：演習の STEP 5 までを終え、ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+
+**動作**（STEP 5 のログ。時刻は UTC）
+
+| 時刻 | モデル | 入力トークン | 出力トークン | 実行時間 | 備考 |
+|---|---|---|---|---|---|
+| 2026-12-07 07:18:14 | `us.amazon.nova-lite-v1:0` | 5 | 43 | 2808.88 ms（Init 397.85 ms） | コールドスタート |
+| 2026-12-07 07:18:46 | `us.amazon.nova-lite-v1:0` | 68 | 95 | 859.57 ms | 2 往復目。入力に 1 往復目の会話を含む |
+
+- どちらも `stopReason` は `end_turn`（途中で切れていない）。メモリの使用量は 90 MB / 128 MB
+- 自分のアカウントの Bedrock で動いた（`Switching to the shared Bedrock role` の行は出ていない）
+
+**公開範囲**
+
+| 対象 | 誰が使えるか | 根拠 |
+|---|---|---|
+| 画面の URL（CloudFront） | URL を知っていれば誰でも開ける。ただし表示されるのはログイン画面まで | CloudFront は認証なしで配信する。S3 は一般公開を禁止し、CloudFront からだけ読める（OAC） |
+| API（`POST /chat`） | Cognito でログインし、ID トークンを持つ人だけ。ログインしないと 401 | `api_gateway.tf` の `authorization = "COGNITO_USER_POOLS"`。ログインせずに `curl` で呼ぶと `HTTP/2 401`（Lambda は呼ばれない） |
+| サインアップ | 誰もできない。ユーザーは `allowed_emails` に書いた 1 人だけで、Terraform が作る | `cognito.tf` の `allow_admin_create_user_only = true`。画面に Create Account のタブがない |
+
+- ログインしないとできないこと：質問の送信（Bedrock の呼び出し）。ログインしなくても、画面のファイル（JavaScript）と `config.js` は読める。`config.js` には API の URL、ユーザープール ID、クライアント ID が入っているが、これだけでは API を呼べない
+- CORS の事前確認（`OPTIONS`）だけは認証なし（`authorization = "NONE"`）。モックの統合で、Lambda は呼ばれない
+
+**構成**（`terraform state list` から、役割ごとに）
+
+| 役割 | リソース |
+|---|---|
+| 画面の配信（CDN） | `aws_cloudfront_distribution.website`、`aws_cloudfront_origin_access_control.website` |
+| 画面ファイルの保存 | `aws_s3_bucket.website`、`aws_s3_bucket_policy.website`、`aws_s3_bucket_public_access_block.website`、`aws_s3_bucket_cors_configuration.website`、`aws_s3_object.index_html`・`config_js`・`frontend[...]`（css と js の 2 つ） |
+| 利用者の認証 | `aws_cognito_user_pool.chatbot`、`aws_cognito_user_pool_client.chatbot`、`aws_cognito_user.allowed[0]` |
+| API の入口 | `aws_api_gateway_rest_api.chatbot`、`_resource.chat`、`_method.chat_post`、`_integration.chat_post`、`_authorizer.cognito`、`_deployment.chatbot`、`_stage.prod`、CORS 用の `_method`/`_integration`/`_method_response`/`_integration_response.options[...]`、`_gateway_response.cors[...]` |
+| アプリの処理 | `aws_lambda_function.chat`、`aws_lambda_permission.api_gateway`（API Gateway からの呼び出しを許可）、`aws_iam_role.chat_lambda` |
+| 回答の生成（Bedrock を呼ぶ権限） | `aws_iam_role_policy.chat_lambda_bedrock` |
+| ログ | `aws_cloudwatch_log_group.chat_lambda`、`aws_iam_role_policy_attachment.chat_lambda_basic` |
+
+- Terraform の state は、別に作った S3 バケット（`simplechat-tfstate-<ACCOUNT_ID>-us-east-1`）にある。このバケットは Terraform の管理外（スクリプトで作成）
+
+**月額試算**（us-east-1、オンデマンド、無料利用枠を引く前。単価は 2026-12-07 に AWS Price List API で確認）
+
+前提：利用者 100 人 × 1 日 10 回 × 20 日 = 月 20,000 回。1 回あたりのトークン数は、ログの 2 往復目（入力 68・出力 95）を標準とし、会話が長く続く場合（入力 1,500・出力は上限の 512）を上限とした。画面の読み込みは 1 人 1 日 1 回、約 0.25 MB（gzip 後の js と css）とした。
+
+| サービス | 単価 | 計算 | 月額（USD） |
+|---|---|---|---|
+| Bedrock（Nova Lite、標準） | 入力 $0.06 / 100 万トークン、出力 $0.24 / 100 万トークン | 20,000 ×（68 × 0.06 ＋ 95 × 0.24）/ 100 万 | 0.54 |
+| Bedrock（Nova Lite、上限） | 同上 | 20,000 ×（1,500 × 0.06 ＋ 512 × 0.24）/ 100 万 | 4.26 |
+| Lambda | $0.20 / 100 万リクエスト、$0.0000166667 / GB 秒 | 20,000 回 ＋ 0.125 GB × 1 秒 × 20,000 = 2,500 GB 秒 | 0.05 |
+| API Gateway（REST） | $3.50 / 100 万リクエスト | 20,000 回 | 0.07 |
+| CloudFront | 転送 $0.085 / GB、HTTPS $0.01 / 1 万リクエスト | 2,000 回 × 0.25 MB ≒ 0.5 GB、約 8,000 リクエスト | 0.05 |
+| CloudWatch Logs | 取り込み $0.50 / GB | 1 回あたり約 2 KB × 20,000 ≒ 0.04 GB | 0.02 |
+| Cognito（Essentials） | $0.015 / 月間アクティブユーザー | 100 人 | 1.50 |
+| S3（画面ファイルと state） | — | 合わせて数 MB | 0.01 未満 |
+| **合計** | | 標準 / 上限 | **約 2.2 / 約 6.0** |
+
+- 推論の月額は、標準で約 0.54 ドル、会話が長く続く場合で約 4.3 ドル。会話の履歴（最大 20 件）を毎回送るので、入力トークンは往復を重ねるほど増える
+- 無料利用枠を引く前は、推論より Cognito の利用者あたりの料金のほうが大きい。ユーザープールの階層は `ESSENTIALS` だった（`describe-user-pool` で確認）
+- 無料利用枠の条件（Lambda の月 100 万リクエスト・40 万 GB 秒、Cognito の MAU など）は、アカウントの作成日や料金プランで変わるので、この試算には入れていない（条件は確かめていない）
+- Lambda の実行時間はほぼ Bedrock の応答待ちなので、メモリを増やしても速くならない見込み
+
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - Claude Code（Claude Opus 5.5）に、課題文の読解、コマンドの実行（state 用バケットの作成、plan、ログの取得、料金の取得）、`answer.md` の下書きを行わせた。plan の内容を確認したうえで、apply は自分が承認した
+  - 自分で行った・確かめたこと：AWS への SSO ログイン、apply の承認、ブラウザでのログイン（仮パスワードの変更）と質問・回答の確認
+  - アカウント ID とメールアドレスは、AI にも画面に出させず、`sed` で伏せた結果だけを記録した
 - 気づき・疑問：
+  - 画面の URL は誰でも開けるので、「URL を知られなければ安全」ではなく、API の認証（Cognito）とサインアップの禁止で守っている。仮パスワードのメールを他人に見られると入られる
+  - Lambda の IAM ポリシーは、Bedrock の対象が `*`。本番なら使うモデルに絞りたい
+  - 共有の Bedrock のロールは、自分のアカウントで Bedrock を使えるため使われなかったが、`sts:AssumeRole` の権限は付いたままになっている
 
 ### 実装 の記録
 
