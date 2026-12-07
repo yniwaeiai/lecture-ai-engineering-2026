@@ -83,8 +83,8 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：実装
-- やったこと：演習の STEP 5 までを終え、（基礎）ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した。（実装）モデルを Nova Micro に変えて前後を比べ、元に戻した
+- どこまで進んだか：発展1
+- やったこと：演習の STEP 5 までを終え、（基礎）ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した。（実装）モデルを Nova Micro に変えて前後を比べ、元に戻した。（発展1）LLM の接続先を Gemini API に変えて動作を確かめ、元に戻した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
 **動作**（STEP 5 のログ。時刻は UTC）
@@ -146,6 +146,7 @@
 - AI ツールを使った箇所と、自分で確かめた範囲：
   - Claude Code（Claude Opus 5.5）に、課題文の読解、コマンドの実行（state 用バケットの作成、plan、ログの取得、料金の取得）、`answer.md` の下書きを行わせた。plan の内容を確認したうえで、apply は自分が承認した
   - 実装でも、変更・plan・比較の呼び出し・戻しのコマンドは Claude Code が実行した。plan の差分を確認したうえで、適用は自分が承認した
+  - 発展1 でも、`curl`・シークレットの作成・コードの書き換え・手元での確認・plan・戻しは Claude Code が行った。キーの値は AI の出力にも出していない。シークレットの作成と、2 回の適用（接続先の変更と戻し）は、内容を確認して自分が承認した
   - 自分で行った・確かめたこと：AWS への SSO ログイン、apply の承認、ブラウザでのログイン（仮パスワードの変更）と質問・回答の確認
   - アカウント ID とメールアドレスは、AI にも画面に出させず、`sed` で伏せた結果だけを記録した
 - 気づき・疑問：
@@ -190,12 +191,40 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：A の外部の LLM API。Gemini API（Google AI Studio の API キー、無料枠）の `gemini-3.5-flash-lite`。モデル名は今までと同じ環境変数 `MODEL_ID`（`terraform.tfvars` の `model_id = "gemini-3.5-flash-lite"`）で渡した
 - API の仕様（認証・リクエストとレスポンスの形）：
+  - 先に `curl` で最小の 1 リクエストを通した（HTTP 200）。レスポンスのキーは `candidates`・`usageMetadata`・`modelVersion`・`responseId`
+  - 呼び出し先：`POST https://generativelanguage.googleapis.com/v1beta/models/<モデル>:generateContent`
+  - 認証：ヘッダー `x-goog-api-key`（Bedrock は Lambda の実行ロールの IAM 権限だったが、こちらは API キー）
+  - リクエスト：`{"contents": [{"role": "user" | "model", "parts": [{"text": ...}]}], "generationConfig": {"maxOutputTokens": 512, "temperature": 0.7, "topP": 0.9}}`。画面とやりとりする履歴の役割は `assistant` のままにし、Gemini に送るときだけ `model` に変えた
+  - レスポンス：回答は `candidates[0].content.parts[0].text`、終了理由は `candidates[0].finishReason`（`STOP`）、トークン数は `usageMetadata`（`promptTokenCount`・`candidatesTokenCount`）
+  - `index.py` は、Bedrock を呼ぶ部分を標準ライブラリの `urllib.request` で Gemini を呼ぶ形に置き換えた（パッケージを追加しないので、アップロードは `index.py` だけのまま）。タイムアウトは 25 秒にし、API Gateway の上限（29 秒）より先に切れるようにした。ログには、Bedrock のときの `usage`・`stopReason` にあたる `usageMetadata`・`finishReason` だけを書く
 - API キーの渡し方：
+  - `aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string file:///dev/stdin` で、キーを標準入力から渡して保存した（コマンドラインの引数にキーを書かないので、シェルの履歴やプロセスの一覧に出ない）。Terraform の外で作ったので、キーは state に入らない
+  - `lambda.tf` に 3 つ加えた：`data "aws_secretsmanager_secret"`（名前から探すだけで、値は読まない）、このシークレットだけを対象にした `secretsmanager:GetSecretValue` の権限（`aws_iam_role_policy.chat_lambda_gemini_secret`）、Lambda の環境変数 `GEMINI_SECRET_ARN`
+  - `index.py` は、最初の呼び出しのときだけ `get_secret_value` でキーを読み、グローバル変数に入れて使い回す
+  - plan は `Plan: 1 to add, 1 to change, 0 to destroy.`（権限の追加と、`aws_lambda_function.chat` の `source_code_hash`・環境変数 `GEMINI_SECRET_ARN` の追加・`MODEL_ID` の変更）。適用は `Apply complete! Resources: 1 added, 1 changed, 0 destroyed.`
 - 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - モデル名の誤り（手元で観測）：デプロイ前に、書き換えた `index.py` を手元で動かし（キーは環境変数から渡した）、わざと存在しないモデル名（`gemini-no-such-model`）にすると、HTTP 404（`NOT_FOUND`、`models/gemini-no-such-model is not found for API version v1beta`）が返った。表の「接続」の失敗にあたる。`urllib` は 404 を例外にするので、ステータスと本文の先頭だけをログに書き、画面には今までどおり 500（`Internal server error`）を返すようにした。画面に詳しい理由を出さないのは、元のコードの方針に合わせたため
+  - 回答の形式の違い（デプロイ後に観測）：Gemini の回答は、箇条書きと `**太字**` の Markdown で返ってきた（Nova Lite は普通の文章だった）。画面（`App.jsx`）は回答を改行で分けてそのまま表示するので、`**` が記号のまま出る。表の「出力」の不一致にあたる。直すなら、画面で Markdown を表示するか、指示（システムプロンプト）で Markdown を使わないよう頼む。今回は記録だけにした
+  - 1 回目の呼び出しが遅い：1 回目は 3247.65 ms（Init 366.25 ms）で、2・3 回目（918.37 ms・759.70 ms）より長い。コールドスタートに加えて、1 回目だけ Secrets Manager からキーを読むため
+  - 429（レート制限）は、今回の数回の呼び出しでは起きなかった
+- 動作の結果（Lambda のログなど）：実装と同じ質問「Terraform の plan と apply の違いを3行で説明して」を、`aws lambda invoke` で 3 回送り、3 回とも 200 で 3 行の回答が返った
+
+```text
+2026-12-07T08:17:51.033000+00:00 Using model: gemini-3.5-flash-lite
+2026-12-07T08:17:52.511000+00:00 Gemini response: {"finishReason": "STOP", "usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 91, "totalTokenCount": 106, ...}, "modelVersion": "gemini-3.5-flash-lite"}
+2026-12-07T08:17:52.514000+00:00 REPORT ... Duration: 3247.65 ms	Billed Duration: 3614 ms	Memory Size: 128 MB	Max Memory Used: 92 MB	Init Duration: 366.25 ms
+2026-12-07T08:17:53.794000+00:00 Using model: gemini-3.5-flash-lite
+2026-12-07T08:17:54.710000+00:00 Gemini response: {"finishReason": "STOP", "usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 90, "totalTokenCount": 105, ...}, "modelVersion": "gemini-3.5-flash-lite"}
+2026-12-07T08:17:54.712000+00:00 REPORT ... Duration: 918.37 ms	Billed Duration: 919 ms	Memory Size: 128 MB	Max Memory Used: 92 MB
+2026-12-07T08:17:55.969000+00:00 Using model: gemini-3.5-flash-lite
+2026-12-07T08:17:56.727000+00:00 Gemini response: {"finishReason": "STOP", "usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 78, "totalTokenCount": 93, ...}, "modelVersion": "gemini-3.5-flash-lite"}
+2026-12-07T08:17:56.729000+00:00 REPORT ... Duration: 759.70 ms	Billed Duration: 760 ms	Memory Size: 128 MB	Max Memory Used: 92 MB
+```
+
+  （ログストリーム名・RequestId・`promptTokensDetails` は省いた）。入力トークンは Nova（16）とほぼ同じ 15。回答は 3 回とも正しい内容だった
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf` でコードを戻し、`terraform.tfvars` の `model_id` を手で `"us.amazon.nova-lite-v1:0"` に書き直した。plan は `Plan: 0 to add, 1 to change, 1 to destroy.`（発展1 の権限の削除と、`aws_lambda_function.chat` の `source_code_hash`・環境変数の更新。`source_code_hash` は発展1 の前と同じ値に戻った）。適用は `Apply complete! Resources: 0 added, 1 changed, 1 destroyed.`。同じ質問を送ると、ログの `Using model:` は `us.amazon.nova-lite-v1:0` になった。その後の `terraform plan` は `No changes.`。Secrets Manager のシークレットは残っている（片付けで削除する）
 
 ### 発展2 の記録
 
