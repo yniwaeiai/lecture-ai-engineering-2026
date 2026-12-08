@@ -83,8 +83,8 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展1
-- やったこと：演習の STEP 5 までを終え、（基礎）ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した。（実装）モデルを Nova Micro に変えて前後を比べ、元に戻した。（発展1）LLM の接続先を Gemini API に変えて動作を確かめ、元に戻した
+- どこまで進んだか：発展2（2-1 まで）
+- やったこと：演習の STEP 5 までを終え、（基礎）ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した。（実装）モデルを Nova Micro に変えて前後を比べ、元に戻した。（発展1）LLM の接続先を Gemini API に変えて動作を確かめ、元に戻した。（発展2）Lambda のエイリアスで Blue/Green のカナリア・切り替え・切り戻しを行った
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
 **動作**（STEP 5 のログ。時刻は UTC）
@@ -147,6 +147,7 @@
   - Claude Code（Claude Opus 5.5）に、課題文の読解、コマンドの実行（state 用バケットの作成、plan、ログの取得、料金の取得）、`answer.md` の下書きを行わせた。plan の内容を確認したうえで、apply は自分が承認した
   - 実装でも、変更・plan・比較の呼び出し・戻しのコマンドは Claude Code が実行した。plan の差分を確認したうえで、適用は自分が承認した
   - 発展1 でも、`curl`・シークレットの作成・コードの書き換え・手元での確認・plan・戻しは Claude Code が行った。キーの値は AI の出力にも出していない。シークレットの作成と、2 回の適用（接続先の変更と戻し）は、内容を確認して自分が承認した
+  - 発展2 の 2-1 は、判断の基準を自分で決め、plan・apply・カナリアの呼び出し・CLI での切り戻しのコマンドを自分のターミナルで実行した。Terraform の 4 か所の変更（問題文のコードの写し）と、出力を伏せて記録する補助スクリプト、記録の集計と `answer.md` への転記は Claude Code が行った
   - 自分で行った・確かめたこと：AWS への SSO ログイン、apply の承認、ブラウザでのログイン（仮パスワードの変更）と質問・回答の確認
   - アカウント ID とメールアドレスは、AI にも画面に出させず、`sed` で伏せた結果だけを記録した
 - 気づき・疑問：
@@ -230,13 +231,37 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
 
-- 2-1 判断の基準（Green を出す前に決めたもの）：
-- 2-1 Green の変更：
+- 2-1 判断の基準（Green を出す前に決めたもの）：次のすべてを満たせば切り替え、1 つでも満たさなければ切り戻す
+  - Green のエラー（500、ログの `Error:`）が 0 件
+  - Green の応答時間（`REPORT` の `Duration`。コールドスタートの呼び出しは除く）の平均が、Blue の平均の 2 倍を超えない
+  - Green の回答が質問に沿っていて、語が途中で切れていない（ログの `stopReason` が `max_tokens` でない）
+  - Green の件数が 3 件未満なら、判断せずに、もう一度 30 回呼び出す
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変える（1 か所だけ）
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
-- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
+  - エイリアス化：`Plan: 3 to add, 3 to change, 2 to destroy.`（`aws_lambda_alias.live` の作成、`aws_api_gateway_integration.chat_post` の `uri` をエイリアスへ、`aws_lambda_permission.api_gateway` は `qualifier = "live"` のため置き換え、`aws_api_gateway_deployment.chatbot` の置き換えと `aws_api_gateway_stage.prod` の更新、Lambda の `publish = false -> true`）。適用後の最初のバージョンは `1`
+  - カナリア：`Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda の `MODEL_ID` が `nova-lite -> nova-micro` で新しいバージョンができる、エイリアスに `routing_config` が足される）。適用後の最新のバージョンは `2`
+  - 切り替え：`Plan: 0 to add, 1 to change, 0 to destroy.`（エイリアスの `function_version = "1" -> "2"`、`routing_config` の削除）
+  - 切り戻し：`Plan: 0 to add, 1 to change, 0 to destroy.`（エイリアスの `function_version = "2" -> "1"`）
+- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：エイリアス `live` を `Hello` で 30 回呼び、`ExecutedVersion` は `1` が 27 回、`2` が 3 回（10% の想定どおり）
+
+| | Blue（バージョン 1） | Green（バージョン 2） |
+|---|---|---|
+| ログの `Using model:` | `us.amazon.nova-lite-v1:0` | `us.amazon.nova-micro-v1:0` |
+| 回数 | 27 | 3 |
+| エラー | 0 | 0 |
+| 応答時間（`Duration` の平均。コールドスタートを除く） | 739 ms（26 回） | 477 ms（2 回） |
+| コールドスタート（各版の最初の 1 回） | 2623.25 ms | 2652.68 ms |
+| `stopReason` | すべて `end_turn` | すべて `end_turn` |
+| 出力トークン（`Hello` への回答） | 49〜186 | 32〜52 |
+
+  - Green の回答は 3 回とも「Hello! How can I assist you today? …」で、質問に沿っていた。Micro は Lite より短く答える傾向があった
+  - 集計の途中で、Blue に `stopReason` が `max_tokens` の行が 1 件あった。調べると、カナリアの前にブラウザから送った別の質問（長いまとめを頼んだもの）で、回答が `maxTokens` の 512 で切れたものだった。カナリアの呼び出しではないので、判断からは除いた
+- 2-1 切り替えたか、切り戻したか、その理由：切り替えた。Green は件数 3 件（基準の 3 件以上）、エラー 0 件、応答時間は Blue の約 0.65 倍（2 倍以内）、回答は質問に沿い `end_turn` で、4 つの基準をすべて満たしたため。ただし、Green の応答時間は 2 件だけの平均で、質問も `Hello` の 1 種類だけなので、根拠は弱い。切り替え後に 30 回呼ぶと、30 回すべてが `2` だった（コールドスタートを除く平均 455 ms、エラー 0）。そのあと、手順 6 の練習として切り戻した
+- 2-1 切り戻しにかかった時間：約 26.8 秒（`terraform.tfvars` の書き換えと plan が 17.1 秒〈`time` の `real`〉、apply が 9.7 秒）。切り戻し後に 30 回呼ぶと、30 回すべてが `1` だった。戻した直後の 1 回目は 2998.51 ms のコールドスタートになった（バージョン 1 の実行環境は、切り替えている間に止まっていた）。`terraform.tfvars` の `model_id` は Micro のままだが、利用者に届いたのはバージョン 1 の Lite だった（バージョンに設定が固定されている）
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+  - `aws lambda update-alias --function-name simplechat-chat --name live --function-version 2` は 1.6 秒で終わった（Terraform では約 27 秒）。直後の `terraform plan` は、`aws_lambda_alias.live` の `~ function_version = "2" -> "1"`、`Plan: 0 to add, 1 to change, 0 to destroy.` で、実物とコードのずれが出た
+  - コードに合わせた（`terraform apply` でバージョン 1 に戻し、その後の `terraform plan` は `No changes.`）。理由：最後の正式な判断は「バージョン 1 に戻す」で、コード（`stable_version = "1"`）に記録されている。今回の CLI の操作は観察のためのもので、判断ではない。また、ずれを残すと、次に誰かが別の目的で apply したときに、エイリアスが予告なく戻ってしまう
+  - 本当の緊急時に CLI で戻したのなら、逆に `stable_version` を CLI で向けた版に書き換えて、実物に合わせる。CLI で速く戻し、あとでコードをそろえれば、速さと記録の両方を取れる
 - 2-2 使った AI と、指示（貼り付け）：
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
