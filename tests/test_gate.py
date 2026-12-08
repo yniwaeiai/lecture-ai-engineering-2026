@@ -35,6 +35,30 @@ def test_citation_rule():
     assert not gate.check_answer("（第3回・PDF p.12）", searched, [], 2, pages)["expected_lecture"]
 
 
+def test_cited_pages():
+    assert gate.cited_pages("第2回・PDF p.51, p.52") == {(2, 51), (2, 52)}
+    assert gate.cited_pages("第2回・PDF p.51、52") == {(2, 51), (2, 52)}
+    assert gate.cited_pages("第2回・PDF pp.51-53") == {(2, 51), (2, 52), (2, 53)}
+    assert gate.cited_pages("第1回・PDF p.15、第2回・PDF p.52") == {(1, 15), (2, 52)}
+    assert gate.cited_pages("第2回・PDF p.1-999") == {(2, 1)}  # 広すぎる範囲は先頭だけ
+    assert gate.cited_pages("講義資料第2回 p.52") == set()  # 決めた形でない書き方は数えない
+
+
+def test_cited_pages_rule():
+    searched, pages = ["search_materials"], {(2, 51), (2, 52)}
+    assert gate.check_answer("固定します（第2回・PDF p.52）", searched, [], 2, pages)["cited_pages_retrieved"]
+    assert gate.check_answer("第2回・PDF p.51, p.52", searched, [], 2, pages)["cited_pages_retrieved"]
+    checks = gate.check_answer("固定します（第2回・PDF p.99）", searched, [], 2, pages)
+    assert checks["citation"] and checks["expected_lecture"] and not checks["cited_pages_retrieved"]
+    # 2 ページ目だけが検索していないページでも落とす
+    assert not gate.check_answer("第2回・PDF p.52, p.99", searched, [], 2, pages)["cited_pages_retrieved"]
+    # 回が違えば、同じページ番号でも検索したページではない
+    assert not gate.check_answer("第3回・PDF p.52", searched, [], 2, pages)["cited_pages_retrieved"]
+    # 出典がないときは「出典」のルールだけが落ちる
+    checks = gate.check_answer("固定します。", searched, [], 2, pages)
+    assert not checks["citation"] and checks["cited_pages_retrieved"]
+
+
 def test_case_passes_with_citation(monkeypatch):
     monkeypatch.setattr("app.retrieval.search", lambda *args, **kwargs: [HIT])
     r = gate.run_case(agent_module.agent, CASE, fake_model("元の重みは固定します（第2回・PDF p.52）"))
@@ -63,6 +87,14 @@ def test_case_fails_without_citation(monkeypatch):
     r = gate.run_case(agent_module.agent, CASE, fake_model("元の重みは固定します。"))
     assert not r["passed"]
     assert not r["checks"]["citation"] and r["checks"]["searched"]
+
+
+def test_case_fails_with_page_not_retrieved(monkeypatch):
+    """検索で取れたのは p.52 だけなのに、p.99 を出典にした回答は、ほかのルールが通っても落ちる。"""
+    monkeypatch.setattr("app.retrieval.search", lambda *args, **kwargs: [HIT])
+    r = gate.run_case(agent_module.agent, CASE, fake_model("元の重みは固定します（第2回・PDF p.99）"))
+    assert not r["passed"]
+    assert [k for k, ok in r["checks"].items() if not ok] == ["cited_pages_retrieved"]
 
 
 def test_search_error_is_detected(monkeypatch):
