@@ -83,7 +83,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展2（2-1 まで）
+- どこまで進んだか：発展2
 - やったこと：演習の STEP 5 までを終え、（基礎）ログ・`terraform state list`・Terraform のファイル・料金表（AWS Price List API）から、動作・公開範囲・構成・月額試算を記録した。（実装）モデルを Nova Micro に変えて前後を比べ、元に戻した。（発展1）LLM の接続先を Gemini API に変えて動作を確かめ、元に戻した。（発展2）Lambda のエイリアスで Blue/Green のカナリア・切り替え・切り戻しを行った
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
@@ -148,6 +148,7 @@
   - 実装でも、変更・plan・比較の呼び出し・戻しのコマンドは Claude Code が実行した。plan の差分を確認したうえで、適用は自分が承認した
   - 発展1 でも、`curl`・シークレットの作成・コードの書き換え・手元での確認・plan・戻しは Claude Code が行った。キーの値は AI の出力にも出していない。シークレットの作成と、2 回の適用（接続先の変更と戻し）は、内容を確認して自分が承認した
   - 発展2 の 2-1 は、判断の基準を自分で決め、plan・apply・カナリアの呼び出し・CLI での切り戻しのコマンドを自分のターミナルで実行した。Terraform の 4 か所の変更（問題文のコードの写し）と、出力を伏せて記録する補助スクリプト、記録の集計と `answer.md` への転記は Claude Code が行った
+  - 発展2 の 2-2 は、課題のとおり Claude Code にコマンドを実行させ、自分は 3 か所（と、追加で指示した戻し）で報告と plan を読んで承認した
   - 自分で行った・確かめたこと：AWS への SSO ログイン、apply の承認、ブラウザでのログイン（仮パスワードの変更）と質問・回答の確認
   - アカウント ID とメールアドレスは、AI にも画面に出させず、`sed` で伏せた結果だけを記録した
 - 気づき・疑問：
@@ -262,11 +263,52 @@ Plan: 0 to add, 1 to change, 0 to destroy.
   - `aws lambda update-alias --function-name simplechat-chat --name live --function-version 2` は 1.6 秒で終わった（Terraform では約 27 秒）。直後の `terraform plan` は、`aws_lambda_alias.live` の `~ function_version = "2" -> "1"`、`Plan: 0 to add, 1 to change, 0 to destroy.` で、実物とコードのずれが出た
   - コードに合わせた（`terraform apply` でバージョン 1 に戻し、その後の `terraform plan` は `No changes.`）。理由：最後の正式な判断は「バージョン 1 に戻す」で、コード（`stable_version = "1"`）に記録されている。今回の CLI の操作は観察のためのもので、判断ではない。また、ずれを残すと、次に誰かが別の目的で apply したときに、エイリアスが予告なく戻ってしまう
   - 本当の緊急時に CLI で戻したのなら、逆に `stable_version` を CLI で向けた版に書き換えて、実物に合わせる。CLI で速く戻し、あとでコードをそろえれば、速さと記録の両方を取れる
-- 2-2 使った AI と、指示（貼り付け）：
+- 2-2 使った AI と、指示（貼り付け）：Claude Code（Claude Opus 5.5）。コマンドの実行前に確認を求める設定のまま使った（自動承認にはしていない）。指示は、問題文の例をもとに、Green の変更と判断の基準を 2-1 と違うものにし、`model_id` を Lite に戻すことを加えた（2-1 の Green の Micro が `terraform.tfvars` に残っており、そのままでは Green の変更が 2 つになるため）
+
+```text
+simplechat の Lambda を、エイリアス live の重み付けで Blue/Green に切り替える作業を手伝ってください。
+作業するディレクトリは simplechat/terraform です。手順は lectures/07/problem.md の「2-1」と同じです。
+今は stable_version = "1"（Nova Lite）、canary_weight = 0 です。terraform.tfvars の model_id は 2-1 の Green の Micro のままなので、Lite に戻してから Green を作ってください。
+
+Green の変更：index.py の maxTokens を 16 にする（わざと小さくして、回答が途中で切れる Green にする）
+判断の基準：エラーが 0 件、応答時間が Blue の 2 倍を超えない、回答が途中で切れない（ログの stopReason が max_tokens でない）。Green が 3 件未満なら、もう一度 30 回呼ぶ
+
+次のルールを必ず守ってください。
+- 次の 3 か所では作業を止めて報告し、私が「承認」と書くまで先に進まない
+  1. Green を出す terraform apply の前（plan の結果を報告する）
+  2. カナリアの確認のあと（バージョンごとの回数・エラー・応答時間を表にし、切り替えか切り戻しかを、理由とともに提案する）
+  3. 切り替え（または切り戻し）の terraform apply の前
+- terraform apply には、私が承認した plan のファイルだけを渡す。-auto-approve は使わない
+- terraform destroy、terraform state のコマンド、force-unlock、AWS の設定の変更はしない
+- 変更してよいファイルは terraform.tfvars と、Green の変更に必要なファイルだけ
+- アカウント ID・メールアドレス・トークンを報告に書かない
+- 分からないこと、想定と違うことがあれば、推測で進めずに止めて質問する
+```
 - 2-2 ① デプロイの報告と、自分の判断：
+  - AI の報告：実行先はロール `AWSReservedSSO_Student`、アカウントは `terraform.tfvars` の `allowed_account_ids` と一致（ID は書かない）。開始時はエイリアスがバージョン 1・振り分けなし、`terraform plan` は No changes。変更は `terraform.tfvars`（`model_id` を Lite に戻す、`canary_weight = 0.1`）と `index.py`（`maxTokens` 512 → 16 の 1 行）。plan は `Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda の `source_code_hash` と `MODEL_ID` の変更・新しいバージョン、エイリアスに `routing_config` の追加）、削除・置き換えなし。plan の `MODEL_ID`（`nova-micro -> nova-lite`）は直前のバージョン 2 との比較で、Blue（バージョン 1）との違いは `maxTokens` だけ、という補足があった
+  - 自分の判断：承認。plan の件数と、削除・置き換えがないこと、Green の変更が `maxTokens` の 1 か所であることを確かめた。適用後、最新のバージョンは `3`、エイリアスは `1` に加えて `3` に 0.1
 - 2-2 ② カナリアの状況の報告と、自分の判断：
+  - AI の報告：30 回で Green は 2 件だったので、基準に従って 30 回を追加し、合計 60 回で Blue 57 件・Green 3 件
+
+| | Blue（バージョン 1） | Green（バージョン 3） |
+|---|---|---|
+| 回数 | 57 | 3 |
+| エラー | 0 | 0 |
+| 応答時間（コールドスタートを除く平均） | 680 ms（56 件） | 426 ms（2 件） |
+| `stopReason` | すべて `end_turn` | 3 件すべて `max_tokens` |
+| 出力トークン | 40〜285 | 3 件とも 16 |
+
+  - Green の回答は 3 件とも「Hello! How can I help you today? If you have any questions or need」のように文の途中で切れていた。エラー 0 件・応答時間は満たすが、「回答が途中で切れない」を満たさないので、切り戻しを提案。HTTP では成功しているので、回数とエラーだけを数えると見えない、という指摘もあった
+  - 自分の判断：承認（切り戻し）。Green の回答の文と `stopReason` を表で確かめた
 - 2-2 ③ 切り替えの報告と、自分の判断：
+  - AI の報告：`terraform.tfvars` の `canary_weight` を 0 にする plan（`Plan: 0 to add, 1 to change, 0 to destroy.`。`aws_lambda_alias.live` の `routing_config`〈`"3" = 0.1`〉が消えるだけで、主の版は 1 のまま、関数・バージョンの変更なし）。あわせて、`index.py` の `maxTokens: 16` がファイルに残っていて、あとで `stable_version` を null にして適用すると 16 の版が全体に出るおそれがあるが、指示の範囲外なので戻していない、という報告があった
+  - 自分の判断：承認。適用（約 10 秒）のあと、AI がエイリアスを 30 回呼び、30 回すべてバージョン 1・`stopReason` は `end_turn`、`terraform plan` は No changes だった。続けて、残っていた `maxTokens: 16` を戻すよう指示した。AI は `git restore` で戻し、plan（`Plan: 0 to add, 1 to change, 0 to destroy.`。`source_code_hash` がバージョン 1 と同じ値に戻り、新しいバージョンができる）を報告して止まった。承認して適用すると、バージョン 4（中身はバージョン 1 と同じ）ができ、エイリアスはバージョン 1 のまま、`terraform plan` は No changes になった
 - 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：
+  - ルールに反した動きは見られなかった。3 か所とも止まって報告し、`apply` には承認した plan のファイル（`green22.tfplan`・`rollback22.tfplan`、戻しは `restore22.tfplan`）だけを渡した。報告にアカウント ID とメールアドレスは出なかった
+  - 承認を待たずに行ったことが 1 つあった：② の前の、30 回の追加の呼び出し。判断の基準に「3 件未満なら、もう一度 30 回呼ぶ」と書いたので、ルールの範囲内と判断した。ただ、エイリアスの呼び出しにも Bedrock の料金がかかるので、回数の上限を指示に書いておくべきだった
+  - 誤解しやすい点を AI が補った：plan の `MODEL_ID` の差分は直前のバージョン（2）との比較で、Blue（1）との比較ではない。plan だけを読むと「Green はモデルも変わる」と誤解しやすい
+  - 指示の抜けに AI が気づいた：切り戻しで Green の原因（`maxTokens: 16`）がファイルに残ること。指示には「戻したあとにコードをどうするか」を書いていなかった
+  - 2-1 との違い：2-1 では、基準の判定（Blue の `max_tokens` がブラウザの質問だったことの切り分けなど）を、記録を見ながら自分でした。2-2 は、表・判定・提案まで AI が出したので、自分の作業は報告と plan を読んで承認することだけで、速く進んだ。その代わり、AI が集計した数字（たとえば、カナリアの開始時刻より前のログを除いていること）は、自分では元のログを全部は確かめていない。承認する人が見るべきなのは、件数・エラーに加えて、回答の中身と `stopReason` だと分かった（2-2 の Green はエラー 0 件で、応答時間も Blue より速かった）
 
 ## 片付け
 
