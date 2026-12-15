@@ -1,0 +1,20 @@
+--- apps/demo-api/src/infrastructure/retrieval/sqlite_retriever.py	2026-12-15 13:32:15.340009964 +0900
++++ apps/demo-api/src/infrastructure/retrieval/sqlite_retriever.py	2026-12-15 13:32:15.354583092 +0900
+@@ -114,7 +114,7 @@
+ class SqliteKeywordRetriever:
+     """LIKE による教材キーワード検索（matsuolab/quri の PostgresKeywordSearchTool 互換）"""
+ 
+-    def __init__(self, conn: sqlite3.Connection, *, top_k: int = 5):
++    def __init__(self, conn: sqlite3.Connection, *, top_k: int = 3):
+         self._conn = conn
+         self._top_k = top_k
+ 
+@@ -181,7 +181,7 @@
+     （matsuolab/quri の S3VectorsMaterialSearchTool 互換、Small-to-Big 込み）
+     """
+ 
+-    def __init__(self, conn: sqlite3.Connection, embedder: Embedder, *, top_k: int = 5):
++    def __init__(self, conn: sqlite3.Connection, embedder: Embedder, *, top_k: int = 3):
+         self._conn = conn
+         self._embedder = embedder
+         self._top_k = top_k

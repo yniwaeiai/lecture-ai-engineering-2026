@@ -1,0 +1,17 @@
+--- apps/demo-api/src/infrastructure/retrieval/sqlite_retriever.py	2026-12-15 13:32:15.340009964 +0900
++++ apps/demo-api/src/infrastructure/retrieval/sqlite_retriever.py	2026-12-15 13:32:15.353515708 +0900
+@@ -166,7 +166,13 @@
+             sql += " AND m.lecture_slug = ?"
+             params.append(lecture_slug)
+ 
+-        sql += " ORDER BY hit_count DESC, b.rowid DESC LIMIT ?"
++        # 同じヒット語数のときは、資料名（「第7回 講義・演習資料」など）に検索語を多く含むブロックを先にする。
++        # 回の番号は資料名にはあるが本文にはほとんど無く、rowid 順だけだと後の回の資料が先に来るため
++        title_hit_expr = " + ".join(
++            "CASE WHEN m.title LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END" for _ in words
++        )
++        sql += f" ORDER BY hit_count DESC, ({title_hit_expr}) DESC, b.rowid DESC LIMIT ?"
++        params.extend(f"%{_escape_like(word)}%" for word in words)
+         params.append(self._top_k)
+ 
+         rows = self._conn.execute(sql, params).fetchall()
