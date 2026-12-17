@@ -315,6 +315,6 @@ Green の変更：index.py の maxTokens を 16 にする（わざと小さく�
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：後で行う（予定の時期：2027 年 2 月 2 日。宿題の遅延提出の期限〈2/1〉の翌日）。それまでリソース（`terraform destroy` の対象、state 用のバケット、発展1 の Secrets Manager のシークレット `simplechat/gemini-api-key`）は残す。画面の URL は公開しない
-- `terraform destroy` の最後の行：
-- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
+- 片付けの状況：片付けた（2026 年 12 月 18 日。当初は 2027 年 2 月 2 日の予定だったが、前倒しした）。S3・CloudFront・Lambda・API Gateway・Cognito・CloudWatch Logs・IAM ロールを AWS CLI で一覧し、simplechat のものが残っていないことを確かめた。発展1 の Secrets Manager のシークレット `simplechat/gemini-api-key` は、30 日の復元期間を付けて削除を予約した（2027 年 1 月 17 日に消える）
+- `terraform destroy` の最後の行：`Apply complete! Resources: 0 added, 0 changed, 37 destroyed.`（`terraform plan -destroy` の計画を保存して `terraform apply` で適用したので、`Destroy complete!` ではなくこの表示になる。教材の 36 より 1 つ多いのは、発展2 で足した Lambda のエイリアス `live` の分）
+- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：`バケット simplechat-tfstate-<ACCOUNT_ID>-us-east-1 を削除しました。`
